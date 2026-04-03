@@ -134,8 +134,8 @@ def extract_gst_turnover_from_ais(text, tables):
 
 def extract_taxpayer_gstin_from_ais(text):
     """Extract taxpayer's GSTIN from AIS text"""
-    # GSTIN format: 2 digits + 5 uppercase + 4 digits + 1 uppercase + 1 alphanumeric + Z + 1 alphanumeric
-    gstin_pattern = r'(\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z\d]Z[A-Z\d])'
+    # GSTIN format: 2 digits + 5 uppercase + 4 digits + 1 uppercase + 1 digit + 2 alphanumeric
+    gstin_pattern = r'(\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z\d]{2})'
 
     # First, look in GST turnover/purchases sections for the taxpayer's GSTIN
     # It appears as: "1 33ASMPM3495K1Z7 ..." in the data rows
@@ -610,15 +610,10 @@ def create_excel_report(gst_turnover, gst_purchases, business_receipts, tis_tota
 
     headers3 = ['SL #', 'QUARTER', 'SECTION', 'NATURE OF SECTION', 'NAME OF THE CLIENT',
                 'DATE OF PAYMENT/CREDIT', 'AMOUNT PAID/CREDITED', 'STATUS']
-    for col_idx, header in enumerate(headers3, start=2):
-        cell = ws3.cell(row=5, column=col_idx, value=header)
-        cell.font = header_font
-        cell.fill = light_blue_fill
-        cell.border = thin_border
-        cell.alignment = center_align
 
     active_receipts = [r for r in business_receipts if r.get('STATUS', '').upper() == 'ACTIVE']
 
+    # Group by client (similar to vendor grouping in GST purchases)
     client_groups = {}
     for entry in active_receipts:
         key = entry.get('NAME OF THE CLIENT', 'Unknown')
@@ -626,27 +621,51 @@ def create_excel_report(gst_turnover, gst_purchases, business_receipts, tis_tota
             client_groups[key] = []
         client_groups[key].append(entry)
 
-    row = 6
+    row = 5
     total_receipts = 0
-    sl_num = 1
 
-    for client, entries in sorted(client_groups.items()):
+    for client_name, entries in sorted(client_groups.items()):
+        # Add header row for each client group
+        for col_idx, header in enumerate(headers3, start=2):
+            cell = ws3.cell(row=row, column=col_idx, value=header)
+            cell.font = header_font
+            cell.fill = light_green_fill
+            cell.border = thin_border
+            cell.alignment = center_align
+        row += 1
+
+        # Reset serial number for each client group
+        sl_num = 1
         for entry in entries:
-            ws3.cell(row=row, column=2, value=sl_num).border = thin_border
-            ws3.cell(row=row, column=3, value=entry.get('QUARTER', '')).border = thin_border
-            ws3.cell(row=row, column=4, value=entry.get('SECTION', '')).border = thin_border
-            ws3.cell(row=row, column=5, value=entry.get('NATURE OF SECTION', '')).border = thin_border
-            ws3.cell(row=row, column=6, value=entry.get('NAME OF THE CLIENT', '')).border = thin_border
-            ws3.cell(row=row, column=7, value=entry.get('DATE OF PAYMENT/CREDIT', '')).border = thin_border
+            cell = ws3.cell(row=row, column=2, value=sl_num)
+            cell.border = thin_border
+            cell.fill = light_blue_fill
+            cell = ws3.cell(row=row, column=3, value=entry.get('QUARTER', ''))
+            cell.border = thin_border
+            cell.fill = light_blue_fill
+            cell = ws3.cell(row=row, column=4, value=entry.get('SECTION', ''))
+            cell.border = thin_border
+            cell.fill = light_blue_fill
+            cell = ws3.cell(row=row, column=5, value=entry.get('NATURE OF SECTION', ''))
+            cell.border = thin_border
+            cell.fill = light_blue_fill
+            cell = ws3.cell(row=row, column=6, value=entry.get('NAME OF THE CLIENT', ''))
+            cell.border = thin_border
+            cell.fill = light_blue_fill
+            cell = ws3.cell(row=row, column=7, value=entry.get('DATE OF PAYMENT/CREDIT', ''))
+            cell.border = thin_border
+            cell.fill = light_blue_fill
             cell = ws3.cell(row=row, column=8, value=entry.get('AMOUNT PAID/CREDITED', 0))
             cell.border = thin_border
+            cell.fill = light_blue_fill
             cell.number_format = '#,##0'
-            ws3.cell(row=row, column=9, value=entry.get('STATUS', 'ACTIVE')).border = thin_border
+            cell = ws3.cell(row=row, column=9, value=entry.get('STATUS', 'ACTIVE'))
+            cell.border = thin_border
+            cell.fill = light_blue_fill
             total_receipts += entry.get('AMOUNT PAID/CREDITED', 0)
             sl_num += 1
             row += 1
-        row += 1
-
+        row += 1  # Empty row between client groups
     ws3.cell(row=row, column=7, value="TOTAL (AIS)").font = bold_font
     cell = ws3.cell(row=row, column=8, value=total_receipts)
     cell.font = bold_font
