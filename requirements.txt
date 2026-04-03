@@ -1,0 +1,11 @@
+# Requirements - Tax Data Extractor
+# =================================
+# Install: pip install -r requirements.txt
+
+# Core Dependencies
+openpyxl>=3.1.0       # Excel file creation and manipulation
+pdfplumber>=0.10.0    # PDF text extraction
+
+# Optional - for enhanced PDF processing
+pymupdf>=1.23.0       # PDF processing library (alternative parser)
+pillow>=10.0.0        # Image processing support for PDFs
