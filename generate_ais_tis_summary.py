@@ -171,9 +171,7 @@ def extract_gst_purchases_from_ais(text, tables, taxpayer_gstin=None):
     SR. NO. GSTIN SUPPLIER NAME (GSTIN) RETURN PERIOD PURCHASE FROM SUPPLIER STATUS
     1 33ASMPM3495K1Z7 A.K.THANGAMALIGAI (33ABWFA6789M1ZE) JAN-2025 19,806 Active
 
-    Note: Some entries have GSTIN on the next line:
-    1 33ASMPM3495K1Z7 THANGAMAYIL JEWELLERY LTD JAN-2025 2,00,330 Active
-    (33AABCT5698M1ZQ)
+    Note: GSTIN column always contains taxpayer's GSTIN, not supplier's GSTIN
     """
     purchases_data = []
     seen_entries = set()
@@ -185,11 +183,17 @@ def extract_gst_purchases_from_ais(text, tables, taxpayer_gstin=None):
     if not taxpayer_gstin:
         print("   Warning: Could not detect taxpayer GSTIN")
         return purchases_data
-    gstin_pattern = r'(\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z\d]{2})'
 
     lines = text.split('\n')
     in_purchase_section = False
     current_supplier_name = ''
+
+    # Month order for sorting (FY 2024-25: Apr 2024 to Mar 2025)
+    month_order = {
+        'APR-2024': 1, 'MAY-2024': 2, 'JUN-2024': 3, 'JUL-2024': 4,
+        'AUG-2024': 5, 'SEP-2024': 6, 'OCT-2024': 7, 'NOV-2024': 8,
+        'DEC-2024': 9, 'JAN-2025': 10, 'FEB-2025': 11, 'MAR-2025': 12
+    }
 
     i = 0
     while i < len(lines):
@@ -202,85 +206,85 @@ def extract_gst_purchases_from_ais(text, tables, taxpayer_gstin=None):
             i += 1
             continue
 
-        # End of section
-        if in_purchase_section and 'business receipts' in line_lower:
+        # End of section (next major section)
+        if in_purchase_section and ('business receipts' in line_lower or 'tds' in line_lower):
             in_purchase_section = False
+            break
 
         if in_purchase_section:
-            # Check for supplier header line format like:
-            # "Purchases reported under GSTR-1 of seller A.K.THANGAMALIGAI (ABWFA6789M)"
-            if 'purchases reported' in line_lower and 'seller' in line_lower:
-                supplier_match = re.search(r'seller\s+([A-Z][A-Z\s\.\,\-\']+)', line, re.IGNORECASE)
-                if supplier_match:
-                    current_supplier_name = supplier_match.group(1).strip()
-                i += 1
-                continue
-
-            # Skip header lines
-            if line_lower.startswith('sr.') or 'return period' in line_lower:
-                i += 1
-                continue
-
-            # Look for transaction lines containing taxpayer's GSTIN
-            if taxpayer_gstin in line:
-                # Extract month
+            # Look for data lines with taxpayer GSTIN (these are the actual purchase records)
+            if taxpayer_gstin in line and re.search(r'(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[-]?(2024|2025)', line, re.IGNORECASE):
+                # Extract return period
                 month_match = re.search(r'(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[-]?(2024|2025)', line, re.IGNORECASE)
 
                 if month_match:
                     period = f"{month_match.group(1).upper()}-{month_match.group(2)}"
 
-                    # Get the part of line AFTER the month-year to find amount
-                    month_str = f"{month_match.group(1).upper()}-{month_match.group(2)}"
-                    month_pos = line.upper().find(month_str)
-                    if month_pos >= 0:
-                        after_month = line[month_pos + len(month_str):]
-                        before_month = line[:month_pos]
+                    # Extract supplier name and amount from the line
+                    # Pattern: SL_NO TAXPAYER_GSTIN SUPPLIER_NAME (SUPPLIER_GSTIN) PERIOD AMOUNT STATUS
+                    # Extract part between taxpayer GSTIN and period
+                    gstin_pos = line.find(taxpayer_gstin)
+                    period_pos = line.find(period)
 
-                        # Extract supplier name with GSTIN from before month
-                        # Pattern: NAME (GSTIN) - supplier GSTIN in parentheses
-                        supplier_with_gstin = re.search(r'([A-Z][A-Z\s\.\,\-\']+?)\s*\((' + gstin_pattern[1:-1] + r')\)', before_month)
+                    if gstin_pos >= 0 and period_pos > gstin_pos:
+                        # Extract supplier name part
+                        supplier_part = line[gstin_pos + len(taxpayer_gstin):period_pos].strip()
 
-                        if supplier_with_gstin:
-                            supplier_name = supplier_with_gstin.group(1).strip()
-                            supplier_gstin = supplier_with_gstin.group(2)
+                        # Check if supplier GSTIN is embedded in name like "NAME (GSTIN)"
+                        gstin_pattern = r'([A-Z][A-Z\s\.\,\-\']+?)\s*\((\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z\d]{2})\)'
+                        supplier_match = re.search(gstin_pattern, supplier_part)
+
+                        if supplier_match:
+                            supplier_name = supplier_match.group(1).strip()
+                            supplier_gstin = supplier_match.group(2)
+                            supplier_display = f"{supplier_name} ({supplier_gstin})"
                         else:
-                            # No GSTIN in current line - check NEXT line for GSTIN
+                            # No GSTIN in current line - check next line for GSTIN in parentheses
+                            supplier_name = supplier_part.strip()
                             supplier_gstin = ''
+
                             if i + 1 < len(lines):
                                 next_line = lines[i + 1]
-                                # Pattern 1: Just GSTIN in parentheses like "(33AABCT5698M1ZQ)"
-                                gstin_only = re.search(r'\((' + gstin_pattern[1:-1] + r')\)', next_line)
+                                gstin_only = re.search(r'\((\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z\d]{2})\)', next_line)
                                 if gstin_only:
                                     supplier_gstin = gstin_only.group(1)
 
-                            # Extract supplier name from line
-                            name_match = re.search(taxpayer_gstin + r'\s+([A-Z][A-Z\s\.\,\-\']+?)\s+(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)', line)
-                            if name_match:
-                                supplier_name = name_match.group(1).strip()
-                            else:
-                                supplier_name = current_supplier_name
+                            supplier_display = f"{supplier_name} ({supplier_gstin})" if supplier_gstin else supplier_name
 
-                        # Extract amount from AFTER the month
-                        # Pattern handles Indian format: 7,28,806 (lakhs), 19,806, 806
-                        amounts = re.findall(r'(\d{1,2},\d{2},\d{3}|\d{1,3},\d{3}|\d{1,6})', after_month)
+                        # Extract amount (after the period)
+                        after_period = line[period_pos + len(period):].strip()
 
-                        # Get the first meaningful amount
+                        # Find amounts in Indian format (1,23,456 or 12,345 or 123)
+                        amounts = re.findall(r'(\d{1,2},\d{2},\d{3}|\d{1,3},\d{3}|\d{1,6})', after_period)
+
+                        # Get first meaningful amount
                         for amt_str in amounts:
                             amt = float(amt_str.replace(',', ''))
-                            if amt >= 5:  # Include small purchases
-                                entry_key = f"{supplier_gstin or supplier_name}_{period}_{amt}"
+                            if amt >= 1:  # Include all valid purchases
+                                # Create unique key to avoid duplicates
+                                entry_key = f"{supplier_name}_{period}_{amt}"
 
                                 if entry_key not in seen_entries:
                                     seen_entries.add(entry_key)
                                     purchases_data.append({
-                                        'GSTIN': supplier_gstin,
-                                        'SUPPLIER NAME (GSTIN)': f"{supplier_name} ({supplier_gstin})" if supplier_gstin else supplier_name,
+                                        'TAXPAYER GSTIN': taxpayer_gstin,  # Always taxpayer's GSTIN
+                                        'SUPPLIER NAME (GSTIN)': supplier_display,
                                         'RETURN PERIOD': period,
-                                        'PURCHASE REPORTED BY SELLER': amt
+                                        'PURCHASE REPORTED BY SELLER': amt,
+                                        'SORT_ORDER': month_order.get(period, 99)  # For sorting
                                     })
                                 break
-
         i += 1
+
+    # Sort by supplier name first, then by month order
+    purchases_data.sort(key=lambda x: (
+        x['SUPPLIER NAME (GSTIN)'],
+        x['SORT_ORDER']
+    ))
+
+    # Remove sort order field before returning
+    for entry in purchases_data:
+        entry.pop('SORT_ORDER', None)
 
     return purchases_data
 
@@ -429,7 +433,7 @@ def extract_tis_totals(tis_text):
     return totals
 
 
-def create_excel_report(gst_turnover, gst_purchases, business_receipts, tis_totals, output_path, taxpayer_info):
+def create_excel_report(gst_turnover, gst_purchases, business_receipts, tis_totals, output_path, taxpayer_info, taxpayer_gstin=None):
     """Create the formatted Excel report"""
     wb = Workbook()
 
@@ -533,18 +537,19 @@ def create_excel_report(gst_turnover, gst_purchases, business_receipts, tis_tota
 
     headers2 = ['SL #', 'GSTIN', 'SUPPLIER NAME (GSTIN)', 'RETURN PERIOD', 'PURCHASE REPORTED BY SELLER']
 
+    # Group by supplier (similar to client grouping in business receipts)
     supplier_groups = {}
     for entry in gst_purchases:
-        key = entry.get('GSTIN', '')
-        if key not in supplier_groups:
-            supplier_groups[key] = []
-        supplier_groups[key].append(entry)
+        supplier_key = entry.get('SUPPLIER NAME (GSTIN)', 'Unknown')
+        if supplier_key not in supplier_groups:
+            supplier_groups[supplier_key] = []
+        supplier_groups[supplier_key].append(entry)
 
     row = 10
     total_purchases = 0
 
-    for supplier_gstin, entries in sorted(supplier_groups.items()):
-        # Add header row for each vendor group
+    for supplier_name, entries in sorted(supplier_groups.items()):
+        # Add header row for each supplier group
         for col_idx, header in enumerate(headers2, start=2):
             cell = ws2.cell(row=row, column=col_idx, value=header)
             cell.font = header_font
@@ -553,29 +558,39 @@ def create_excel_report(gst_turnover, gst_purchases, business_receipts, tis_tota
             cell.alignment = center_align
         row += 1
 
-        # Reset serial number for each vendor group
+        # Sort entries within group by return period
+        sorted_entries = sorted(entries, key=lambda x: x.get('RETURN PERIOD', ''))
+
+        # Reset serial number for each supplier group
         sl_num = 1
-        for entry in entries:
+        for entry in sorted_entries:
             cell = ws2.cell(row=row, column=2, value=sl_num)
             cell.border = thin_border
             cell.fill = light_blue_fill
-            cell = ws2.cell(row=row, column=3, value=entry.get('GSTIN', ''))
+
+            # Use taxpayer GSTIN (consistent for all rows as per AIS format)
+            cell = ws2.cell(row=row, column=3, value=taxpayer_gstin or '33ASMPM3495K1Z7')
             cell.border = thin_border
             cell.fill = light_blue_fill
+
             cell = ws2.cell(row=row, column=4, value=entry.get('SUPPLIER NAME (GSTIN)', ''))
             cell.border = thin_border
             cell.fill = light_blue_fill
+
             cell = ws2.cell(row=row, column=5, value=entry.get('RETURN PERIOD', ''))
             cell.border = thin_border
             cell.fill = light_blue_fill
+
             cell = ws2.cell(row=row, column=6, value=entry.get('PURCHASE REPORTED BY SELLER', 0))
             cell.border = thin_border
             cell.fill = light_blue_fill
             cell.number_format = '#,##0'
+
             total_purchases += entry.get('PURCHASE REPORTED BY SELLER', 0)
             sl_num += 1
             row += 1
-        row += 1  # Empty row between vendor groups
+
+        row += 1  # Empty row between supplier groups
 
     ws2.cell(row=row, column=5, value="TOTAL (AIS)").font = bold_font
     cell = ws2.cell(row=row, column=6, value=total_purchases)
@@ -894,7 +909,7 @@ def main():
         print("\nGenerating Excel report...")
         total_turn, total_purch, total_recv = create_excel_report(
             gst_turnover, gst_purchases, business_receipts,
-            tis_totals, output_path, taxpayer_info
+            tis_totals, output_path, taxpayer_info, taxpayer_gstin
         )
 
         print("\n" + "=" * 60)
